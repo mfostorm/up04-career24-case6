@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace Career24;
 
-internal sealed record Session(string FullName, string Role);
+internal sealed record Session(string FullName, string Role, string Login);
 internal sealed record PasswordDigest(byte[] Hash, byte[] Salt, int Iterations);
 internal static class Security
 {

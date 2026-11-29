@@ -1,4 +1,5 @@
 using System.Data;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Net.Mail;
 using MySql.Data.MySqlClient;
@@ -15,10 +16,13 @@ internal static class Ui
 
     public static Button Button(string text, Action action, bool primary = false)
     {
-        var button = new Button { Text = text, AutoSize = true, MinimumSize = new Size(90, 34),
+        var button = new ReadableButton { Text = text, AutoSize = true, MinimumSize = new Size(90, 34),
             Padding = new Padding(8, 0, 8, 0), Margin = new Padding(0, 0, 8, 4), FlatStyle = FlatStyle.Flat,
-            BackColor = primary ? Accent : Color.White, ForeColor = primary ? Color.White : Navy };
-        button.FlatAppearance.BorderColor = primary ? Accent : Color.FromArgb(191, 203, 215);
+            UseVisualStyleBackColor = false,
+            BackColor = primary ? Accent : Color.FromArgb(48, 96, 145), ForeColor = Color.White };
+        button.FlatAppearance.BorderColor = button.BackColor;
+        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(29, 77, 122);
+        button.FlatAppearance.MouseDownBackColor = Color.FromArgb(23, 60, 97);
         button.Click += (_, _) => action();
         return button;
     }
@@ -70,19 +74,104 @@ internal static class Ui
     public static void Run(Label status, Action action)
     {
         try { action(); }
-        catch (InvalidOperationException ex) { Status(status, ex.Message, true); }
-        catch (MySqlException ex)
+        catch (Exception ex) when (ex is InvalidOperationException or MySqlException)
         {
-            string message = ex.Number switch
-            {
-                1062 => "Обнаружена повторяющаяся запись. Проверьте введённые значения.",
-                1451 => "Нельзя удалить запись, пока на неё ссылаются другие записи.",
-                1452 => "Связанная запись недоступна. Обновите список и повторите действие.",
-                3819 => "Запись не прошла проверку целостности. Проверьте значения.",
-                _ => $"Ошибка MySQL ({ex.Number}). Проверьте подключение и повторите действие."
-            };
-            Status(status, message, true);
+            ShowDatabaseError(status, ex);
         }
+    }
+
+    public static void ShowDatabaseError(Label status, Exception error)
+    {
+        string message = error is MySqlException sql ? sql.Number switch
+        {
+            1062 => "Обнаружена повторяющаяся запись. Проверьте введённые значения.",
+            1451 => "Нельзя удалить запись, пока на неё ссылаются другие записи.",
+            1452 => "Связанная запись недоступна. Обновите список и повторите действие.",
+            3819 => "Запись не прошла проверку целостности. Проверьте значения.",
+            _ => $"Ошибка MySQL ({sql.Number}). Проверьте подключение и повторите действие."
+        } : error.Message;
+        Status(status, message, true);
+    }
+
+}
+
+internal sealed class ReadableButton : Button
+{
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (Enabled)
+        {
+            base.OnPaint(e);
+            return;
+        }
+
+        e.Graphics.Clear(Color.FromArgb(80, 104, 132));
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+    }
+}
+
+internal sealed class PasswordEye : Button
+{
+    private readonly TextBox password;
+    private readonly ToolTip hint = new();
+
+    public PasswordEye(TextBox password)
+    {
+        this.password = password;
+        Size = new Size(42, 32);
+        Margin = new Padding(6, 0, 0, 0);
+        FlatStyle = FlatStyle.Flat;
+        UseVisualStyleBackColor = false;
+        BackColor = Ui.Accent;
+        ForeColor = Color.White;
+        FlatAppearance.BorderColor = Ui.Accent;
+        FlatAppearance.MouseOverBackColor = Color.FromArgb(29, 77, 122);
+        SetVisible(false);
+    }
+
+    public void HidePassword() => SetVisible(false);
+
+    private void SetVisible(bool visible)
+    {
+        password.PasswordChar = visible ? '\0' : '*';
+        AccessibleName = visible ? "Скрыть пароль" : "Показать пароль";
+        hint.SetToolTip(this, AccessibleName);
+        Invalidate();
+    }
+
+    protected override void OnClick(EventArgs e)
+    {
+        int start = password.SelectionStart;
+        int length = password.SelectionLength;
+        SetVisible(password.PasswordChar != '\0');
+        password.Select(start, length);
+        base.OnClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs pevent)
+    {
+        base.OnPaint(pevent);
+        var g = pevent.Graphics;
+        var state = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TranslateTransform(ClientSize.Width / 2f, ClientSize.Height / 2f);
+        g.ScaleTransform(DeviceDpi / 96f, DeviceDpi / 96f);
+        using var pen = new Pen(ForeColor, 1.6f);
+        using var eye = new GraphicsPath();
+        eye.AddBezier(-9, 0, -4, -7, 4, -7, 9, 0);
+        eye.AddBezier(9, 0, 4, 7, -4, 7, -9, 0);
+        g.DrawPath(pen, eye);
+        g.DrawEllipse(pen, -2.5f, -2.5f, 5, 5);
+        if (password.PasswordChar == '\0')
+            g.DrawLine(pen, -8, 7, 8, -7);
+        g.Restore(state);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) hint.Dispose();
+        base.Dispose(disposing);
     }
 }
 
@@ -106,6 +195,14 @@ internal sealed class LoginForm : Form
         var login = Ui.Text("Логин", "Логин", 32);
         login.Dock = DockStyle.Fill;
         var password = Ui.Password("Пароль", "Пароль");
+        password.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        var eye = new PasswordEye(password);
+        var passwordRow = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill,
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty };
+        passwordRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        passwordRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        passwordRow.Controls.Add(password, 0, 0);
+        passwordRow.Controls.Add(eye, 1, 0);
         var status = Ui.Label("");
         status.MaximumSize = new Size(457, 0);
         var buttons = Ui.Bar();
@@ -113,6 +210,7 @@ internal sealed class LoginForm : Form
         {
             var session = database.SignIn(login.Text, password.Text);
             password.Clear();
+            eye.HidePassword();
             SignedIn?.Invoke(session);
         }), true);
         buttons.Controls.Add(signIn);
@@ -123,6 +221,7 @@ internal sealed class LoginForm : Form
             {
                 login.Text = form.NewLogin;
                 password.Clear();
+                eye.HidePassword();
                 Ui.Status(status, "Запись создана. После активации администратором можно войти.");
             }
         }));
@@ -131,7 +230,7 @@ internal sealed class LoginForm : Form
         content.Controls.Add(Ui.Label("Логин"));
         content.Controls.Add(login);
         content.Controls.Add(Ui.Label("Пароль"));
-        content.Controls.Add(password);
+        content.Controls.Add(passwordRow);
         content.Controls.Add(buttons);
         content.Controls.Add(status);
         Controls.Add(content);
@@ -191,6 +290,8 @@ internal sealed class RecordForm : Form
     private readonly Entity entity;
     private readonly DataRow? row;
     private readonly Label status = Ui.Label("");
+    private readonly ErrorProvider errors = new() { BlinkStyle = ErrorBlinkStyle.NeverBlink };
+    private readonly ToolTip tips = new();
 
     public IReadOnlyDictionary<string, object?> Values { get; private set; } = new Dictionary<string, object?>();
 
@@ -204,6 +305,7 @@ internal sealed class RecordForm : Form
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(655, Math.Min(520, 161 + entity.Fields.Length * 42));
         MinimumSize = new Size(630, 325);
+        errors.ContainerControl = this;
 
         var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true,
             Padding = new Padding(22, 19, 22, 12) };
@@ -215,12 +317,26 @@ internal sealed class RecordForm : Form
             var control = MakeInput(database, session, field, value is DBNull ? null : value);
             control.Dock = DockStyle.Top;
             control.AccessibleName = field.Label;
+            if (control is not TextBox)
+                control.Margin = new Padding(0, 4, 22, 4);
+            errors.SetIconPadding(control, 3);
+            tips.SetToolTip(control, field.Kind switch
+            {
+                FieldKind.Reference => "Выберите запись из справочника MySQL.",
+                FieldKind.Date => "Дата выбирается из календаря. Время задаётся в соседнем поле.",
+                _ when control is MaskedTextBox => "Введите 10–15 цифр. Можно вставить номер с пробелами и знаком +.",
+                _ => field.Optional ? "Необязательное поле." : "Заполните поле «" + field.Label + "»."
+            });
             inputs.Add(field.Key, control);
             panel.Controls.Add(Ui.Label(field.Label));
             panel.Controls.Add(control);
         }
         var bar = Ui.Bar();
-        var save = Ui.Button("Сохранить", () => Ui.Run(status, ValidateFields), true);
+        var save = Ui.Button("Сохранить", () =>
+        {
+            if (!ValidateFields(null, true)) return;
+            DialogResult = DialogResult.OK;
+        }, true);
         var cancel = Ui.Button("Отмена", () => DialogResult = DialogResult.Cancel);
         bar.Controls.AddRange([save, cancel]);
         panel.Controls.Add(bar, 0, entity.Fields.Length);
@@ -231,6 +347,29 @@ internal sealed class RecordForm : Form
         Controls.Add(panel);
         AcceptButton = save;
         CancelButton = cancel;
+        foreach (var input in inputs.Values)
+        {
+            void Update(object? _, EventArgs __) => save.Enabled = ValidateFields(input, false);
+            input.Leave += Update;
+            switch (input)
+            {
+                case ComboBox combo: combo.SelectedIndexChanged += Update; break;
+                case CheckBox check: check.CheckedChanged += Update; break;
+                case MeetingDateInput meeting: meeting.ValueChanged += Update; break;
+                case TextBoxBase text: text.TextChanged += Update; break;
+            }
+        }
+        save.Enabled = ValidateFields(null, false);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            errors.Dispose();
+            tips.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     private static Control MakeInput(Database db, Session session, Field field, object? value)
@@ -246,8 +385,7 @@ internal sealed class RecordForm : Form
                 return new CheckBox { Text = "Да", AutoSize = true,
                     Checked = value is not null && Convert.ToBoolean(value), Margin = new Padding(4, 4, 0, 3) };
             case FieldKind.Date:
-                return new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "dd.MM.yyyy HH:mm",
-                    ShowUpDown = true, Value = value is DateTime time ? time : DateTime.Today.AddDays(1).AddHours(10) };
+                return new MeetingDateInput(value is DateTime time ? time : DateTime.Today.AddDays(1).AddHours(10));
             case FieldKind.Reference:
             case FieldKind.Choice:
                 var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 480 };
@@ -265,6 +403,8 @@ internal sealed class RecordForm : Form
                 }
                 return combo;
             default:
+                if (field.Key is "phone" or "contact_phone")
+                    return new PhoneInput(value?.ToString());
                 var input = Ui.Text(field.Label, max: field.Maximum);
                 input.Text = value?.ToString() ?? "";
                 if (field.Maximum > 200) { input.Multiline = true; input.Height = 62; input.ScrollBars = ScrollBars.Vertical; }
@@ -272,57 +412,132 @@ internal sealed class RecordForm : Form
         }
     }
 
-    private void ValidateFields()
+    private bool ValidateFields(Control? changed, bool showAll)
     {
         var values = new Dictionary<string, object?>();
+        var problems = new Dictionary<Control, string>();
         foreach (var field in entity.Fields)
         {
             var control = inputs[field.Key];
             object? value = control switch
             {
-                TextBox t => t.Text.Trim().Length > 0 ? t.Text.Trim() : null,
+                TextBox t => string.IsNullOrWhiteSpace(t.Text) ? null : t.Text.Trim(),
+                MaskedTextBox phone => phone.Text.Length == 0 ? null : phone.Text,
                 ComboBox c when c.SelectedItem is Choice choice => choice.Id,
                 ComboBox c => c.SelectedItem,
                 NumericUpDown n => n.Value,
-                DateTimePicker d => new DateTime(d.Value.Year, d.Value.Month, d.Value.Day, d.Value.Hour, d.Value.Minute, 0),
+                MeetingDateInput date => date.Value,
                 CheckBox c => c.Checked,
                 _ => null
             };
             if (value is null && !field.Optional)
+                problems[control] = $"Заполните поле «{field.Label}».";
+            if (control is MaskedTextBox masked && value is string phoneNumber)
             {
-                control.Focus();
-                throw new InvalidOperationException($"Заполните поле «{field.Label}».");
-            }
-
-            if (field.Key is "phone" or "contact_phone" && value is string phone)
-            {
-                string digits = string.Concat(phone.Where(c => c is >= '0' and <= '9'));
-                if (digits.Length is < 10 or > 15 || phone.Any(c => !char.IsAsciiDigit(c) && !"+ ()-".Contains(c)))
-                    throw new InvalidOperationException("В телефоне должно быть от 10 до 15 цифр.");
-                if (digits.Length == 11 && digits[0] == '8') digits = "7" + digits[1..];
-                value = digits;
+                if (!masked.MaskCompleted)
+                    problems[control] = "В телефоне должно быть от 10 до 15 цифр.";
+                else if (phoneNumber.Length == 11 && phoneNumber[0] == '8')
+                    value = "7" + phoneNumber[1..];
             }
             if (field.Key == "email" && value is string email)
             {
                 if (!MailAddress.TryCreate(email, out var address) || address.Address != email || !email.Contains('.'))
-                    throw new InvalidOperationException("Проверьте адрес электронной почты.");
+                    problems[control] = "Проверьте адрес электронной почты.";
                 value = email.ToLowerInvariant();
             }
             values[field.Key] = value;
         }
 
-        if (entity == Entities.Candidates && (values["phone"] is null && values["email"] is null))
-            throw new InvalidOperationException("Укажите хотя бы один контакт.");
-        if (entity == Entities.Candidates && row is null && !(bool)values["consent"]!)
-            throw new InvalidOperationException("Отметьте полученное согласие.");
+        if (entity == Entities.Candidates)
+        {
+            if (values["phone"] is null && values["email"] is null)
+                problems[inputs["phone"]] = "Укажите телефон или электронную почту.";
+            if (row is null && !(bool)values["consent"]!)
+                problems[inputs["consent"]] = "Отметьте полученное согласие.";
+        }
 
-        if (entity == Entities.Interviews && (row is null || (string)values["status"]! != "Отменено") &&
-            (!(bool)values["candidate_confirmed"]! || !(bool)values["employer_confirmed"]!))
-            throw new InvalidOperationException("Для сохранения нужны подтверждения обеих сторон.");
-        if (entity == Entities.Interviews && row is null && (DateTime)values["scheduled_at"]! < DateTime.Now)
-            throw new InvalidOperationException("Для новой встречи выберите дату и время в будущем.");
+        if (entity == Entities.Interviews)
+        {
+            if (row is null || !Equals(values["status"], "Отменено"))
+            {
+                const string confirmation = "Для сохранения нужны подтверждения обеих сторон.";
+                if (!(bool)values["candidate_confirmed"]!) problems[inputs["candidate_confirmed"]] = confirmation;
+                if (!(bool)values["employer_confirmed"]!) problems[inputs["employer_confirmed"]] = confirmation;
+            }
+            var scheduled = (DateTime)values["scheduled_at"]!;
+            var original = row?["scheduled_at"] as DateTime?;
+            if (scheduled < DateTime.Now && (original is null || original.Value.Ticks / TimeSpan.TicksPerMinute != scheduled.Ticks / TimeSpan.TicksPerMinute))
+                problems[inputs["scheduled_at"]] = "Выберите дату и время в будущем.";
+        }
+
+        foreach (var input in inputs.Values)
+        {
+            string? problem = problems.GetValueOrDefault(input);
+            if (showAll || changed == input || problem is null || errors.GetError(input).Length > 0)
+                errors.SetError(input, problem ?? "");
+        }
+        if (changed is not null || showAll)
+        {
+            string? message = changed is not null ? problems.GetValueOrDefault(changed) : null;
+            if (message is null && entity == Entities.Interviews && changed is CheckBox)
+                message = problems.GetValueOrDefault(inputs["candidate_confirmed"]) ??
+                    problems.GetValueOrDefault(inputs["employer_confirmed"]);
+            Ui.Status(status, message ?? "", message is not null);
+        }
 
         Values = values;
-        DialogResult = DialogResult.OK;
+        return problems.Count == 0;
+    }
+}
+
+internal sealed class MeetingDateInput : FlowLayoutPanel
+{
+    private readonly DateTimePicker date = new() { Format = DateTimePickerFormat.Custom, CustomFormat = "dd.MM.yyyy",
+        Width = 128, AccessibleName = "Дата собеседования" };
+    private readonly DateTimePicker time = new() { Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm",
+        ShowUpDown = true, Width = 80, AccessibleName = "Время собеседования" };
+
+    public event EventHandler? ValueChanged;
+    public DateTime Value => date.Value.Date.AddHours(time.Value.Hour).AddMinutes(time.Value.Minute);
+
+    public MeetingDateInput(DateTime value)
+    {
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        WrapContents = false;
+        date.Value = time.Value = value;
+        Controls.AddRange([date, time]);
+        date.ValueChanged += (_, _) => ValueChanged?.Invoke(this, EventArgs.Empty);
+        time.ValueChanged += (_, _) => ValueChanged?.Invoke(this, EventArgs.Empty);
+    }
+}
+
+internal sealed class PhoneInput : MaskedTextBox
+{
+    public PhoneInput(string? value) : base("000000000099999")
+    {
+        TextMaskFormat = MaskFormat.ExcludePromptAndLiterals;
+        ResetOnSpace = false;
+        SkipLiterals = false;
+        Text = string.Concat((value ?? "").Where(char.IsAsciiDigit));
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        const int paste = 0x0302;
+        if (message.Msg != paste)
+        {
+            base.WndProc(ref message);
+            return;
+        }
+
+        string clipboard;
+        try { clipboard = Clipboard.GetText().Trim(); }
+        catch (System.Runtime.InteropServices.ExternalException) { return; }
+        string digits = string.Concat(clipboard.Where(char.IsAsciiDigit));
+        if (digits.Length is < 10 or > 15 || !clipboard.All(c => char.IsAsciiDigit(c) || "+ ()-".Contains(c)))
+            return;
+        Text = digits;
+        SelectionStart = digits.Length;
     }
 }

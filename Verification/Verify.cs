@@ -120,6 +120,8 @@ internal static class Verify
         }
         finally { Sql(root,"DROP USER 'c5_guest_lab'@'127.0.0.1'"); }
 
+        Denied(settings.Manager,"SELECT audit_log","SELECT id FROM career24_up04.audit_log");
+        Denied(settings.Administrator,"DELETE audit_log","DELETE FROM career24_up04.audit_log WHERE id=0");
         Denied(settings.Manager,"SELECT users","SELECT login FROM career24_up04.users");
         Denied(settings.Administrator,"SELECT candidates",candidates);
         Denied(settings.Administrator,"SELECT password_hash","SELECT password_hash FROM career24_up04.users");
@@ -146,12 +148,29 @@ internal static class Verify
     {
         var db=new Database(settings);
         db.CheckConnection();
-        var manager=db.SignIn("manager","CareerDemo!24");
         var admin=db.SignIn("admin","CareerDemo!24");
+        var initial = db.Statistics(admin);
+        var loginEvents = db.AuditLog(admin, DateTime.Today, DateTime.Today, "Вход").Rows.Count;
+        var manager=db.SignIn("manager","CareerDemo!24");
+        Expect(initial.Total >= 2 && initial.Active >= 2 &&
+            db.AuditLog(admin, DateTime.Today, DateTime.Today, "Вход").Rows.Count == loginEvents + 1,
+            "Статистика демобазы и журнал успешных входов");
+        Expect(db.List(manager, Entities.Vacancies, "Бухгалтер", 60000).Rows.Count == 1,
+            "Поиск вакансии с порогом зарплаты");
         string login="case5_"+DateTime.Now.ToString("HHmmssfff");
         db.Register("Учебный Сотрудник",login,"Case5Demo!2026","Case5Demo!2026");
         uint user=Convert.ToUInt32(db.Users(admin,login).Rows[0][0]);
+        Expect(db.Statistics(admin).Pending == initial.Pending + 1, "Регистрация увеличила счётчик ожидающих");
         db.ActivateManager(admin,user);
+        var afterActivation = db.Statistics(admin);
+        Expect(afterActivation.Total == initial.Total + 1 && afterActivation.Active == initial.Active + 1 &&
+            afterActivation.Pending == initial.Pending,
+            "Активация обновила счётчики пользователей");
+        var activationEvents = db.AuditLog(admin, DateTime.Today, DateTime.Today, "Активация менеджера");
+        Expect(activationEvents.Rows.Cast<DataRow>().Count(r => Convert.ToUInt32(r["№ записи"]) == user) == 1,
+            "Активация записана в журнал за выбранный день");
+        Expect(db.AuditLog(admin, DateTime.Today.AddDays(-1), DateTime.Today.AddDays(-1), "").Rows.Count == 0,
+            "Фильтр по вчерашней дате исключил сегодняшние события");
         Expect(db.SignIn(login,"Case5Demo!2026").Role==Security.Manager,
             "Администратор активировал нового менеджера через процедуру");
 
@@ -202,6 +221,9 @@ internal static class Verify
         }
         finally { db.Delete(manager,Entities.Candidates,id); }
 
+        var history = db.AuditLog(admin, DateTime.Today, DateTime.Today, "Соискатели");
+        Expect(history.Rows.Cast<DataRow>().Count(r => Convert.ToUInt32(r["№ записи"]) == id) == 3,
+            "Добавление, изменение и удаление соискателя записаны в журнал");
         if (!screenshots) return;
         using var display=new Form{Text="Содержимое MySQL — контакты учебной карточки",ClientSize=new Size(1100,185),Font=Ui.DefaultFont};
         var grid=Ui.Grid();grid.DataSource=table;

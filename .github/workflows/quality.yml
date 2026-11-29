@@ -9,19 +9,19 @@ jobs:
   windows:
     name: Проверка Windows, MySQL и .NET
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
-      - name: Получить код
-        uses: actions/checkout@v7
+      - name: Получить исходники
+        uses: actions/checkout@v6
         with:
           persist-credentials: false
 
       - name: Установить SDK .NET 8
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
 
-      - name: Собрать приложение и проверки
+      - name: Собрать решение и проверочные сценарии
         shell: pwsh
         run: |
           dotnet build Career24.sln -c Release
@@ -30,31 +30,31 @@ jobs:
 
       - name: Опубликовать Windows x64
         shell: pwsh
-        run: dotnet publish Program/Career24.csproj -c Release -r win-x64 --self-contained true -o artifacts/Kit/App
+        run: dotnet publish Program/Career24.csproj -c Release -r win-x64 --self-contained true -o artifacts/Kit/bin
 
-      - name: Проверить приложение с MySQL
+      - name: Выполнить интеграционные проверки
         shell: pwsh
-        run: ./Verification/Run-CI.ps1 -App artifacts/Kit/App/Career24.exe -Output artifacts/Proof
+        run: ./Verification/Run-CI.ps1 -App artifacts/Kit/bin/Career24.exe -Output artifacts/Proof
 
       - name: Собрать комплект для запуска
         shell: pwsh
         run: |
-          Copy-Item -Path Database,Launch -Destination artifacts/Kit -Recurse
-          Copy-Item -Path "Запустить Карьеру.cmd",README.md -Destination artifacts/Kit
+          Copy-Item -Path Database,Launch,docs -Destination artifacts/Kit -Recurse
+          Copy-Item -Path 'Запустить Карьеру.cmd','Остановить базу.cmd',README.md -Destination artifacts/Kit
 
-      - name: Сохранить проверенный комплект
-        uses: actions/upload-artifact@v7
+      - name: Сохранить сборку
+        uses: actions/upload-artifact@v4
         with:
-          name: Карьера для Windows x64
+          name: Career24-win-x64
           path: artifacts/Kit/
           if-no-files-found: error
           retention-days: 14
 
       - name: Сохранить протокол
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
-          name: Протокол проверок
+          name: Career24-test-results
           path: artifacts/Proof/
           if-no-files-found: ignore
           retention-days: 14

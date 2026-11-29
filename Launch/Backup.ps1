@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$State = (Join-Path $env:LOCALAPPDATA 'Career24-UP04-Case6'),
+    [string]$State = (Join-Path $env:LOCALAPPDATA 'Career24-UP04-Office'),
     [Parameter(Mandatory=$true)][string]$SecondCopy,
     [Parameter(Mandatory=$true)][string]$OffsiteCopy
 )

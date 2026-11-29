@@ -16,7 +16,7 @@ internal static class Program
         {
             string settingsPath = args.FirstOrDefault()
                 ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Career24-UP04-Case6", "connection.json");
+                    "Career24-UP04-Office", "connection.json");
             var settings = JsonSerializer.Deserialize<ConnectionSettings>(
                 File.ReadAllText(settingsPath), new JsonSerializerOptions(JsonSerializerDefaults.Web))
                 ?? throw new InvalidOperationException("Файл подключения пуст.");

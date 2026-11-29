@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="MySql.Data" Version="9.4.0" />
+    <Compile Include="../OfficeSupport/*.cs" Link="OfficeSupport/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
