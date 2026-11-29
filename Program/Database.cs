@@ -8,6 +8,8 @@ internal sealed record DbAccount(string User, string Password);
 internal sealed record ConnectionSettings(string Server, uint Port, string Database,
     DbAccount Identity, DbAccount Manager, DbAccount Administrator, string CipherKey);
 
+internal sealed record AdminStatistics(long Total, long Active, long Pending, long RegisteredToday, long EventsToday);
+
 internal sealed class Database(ConnectionSettings settings)
 {
     private readonly ContactCipher cipher = new(settings.CipherKey);
@@ -58,11 +60,34 @@ internal sealed class Database(ConnectionSettings settings)
         return table;
     }
 
-    private int Execute(DbAccount account, string sql, params (string, object?)[] parameters)
+    private static void WriteAudit(MySqlConnection connection, MySqlTransaction? transaction,
+        string login, string action, string subject, uint? id = null, string? detail = null)
     {
-        using var connection = Open(account);
-        using var command = Command(connection, sql, parameters);
-        return command.ExecuteNonQuery();
+        using var command = Command(connection, """
+            INSERT INTO audit_log (actor_login, action_name, object_name, object_id, details)
+            VALUES (@login, @action, @subject, @id, @detail)
+            """, ("@login", login), ("@action", action), ("@subject", subject), ("@id", id), ("@detail", detail));
+        command.Transaction = transaction;
+        command.ExecuteNonQuery();
+    }
+
+    private void RecordSessionEvent(Session session, string action, string subject, string? detail = null)
+    {
+        using var connection = Open(session.Role switch
+        {
+            Security.Administrator => settings.Administrator,
+            Security.Manager => settings.Manager,
+            _ => throw new InvalidOperationException("Роль не поддерживается.")
+        });
+        WriteAudit(connection, null, session.Login, action, subject, detail: detail);
+    }
+
+    public void SubmitFeedback(Session session, string message)
+    {
+        message = message.Trim();
+        if (message.Length is < 1 or > 500)
+            throw new InvalidOperationException("Введите сообщение длиной до 500 символов.");
+        RecordSessionEvent(session, "Обратная связь", "Приложение", message);
     }
 
     public void CheckConnection() => Query(settings.Identity, "SELECT COUNT(*) FROM roles");
@@ -82,7 +107,9 @@ internal sealed class Database(ConnectionSettings settings)
             throw new InvalidOperationException("Неверный логин или пароль.");
         if (!Convert.ToBoolean(row[4]) || row[5] is not string role)
             throw new InvalidOperationException("Учётная запись ожидает активации администратором.");
-        return new Session((string)row[0], role);
+        var session = new Session((string)row[0], role, login);
+        RecordSessionEvent(session, "Вход", "Учётная запись");
+        return session;
     }
 
     public void Register(string fullName, string input, string password, string confirmation)
@@ -98,11 +125,18 @@ internal sealed class Database(ConnectionSettings settings)
         var digest = Security.CreateDigest(password);
         try
         {
-            Execute(settings.Identity, """
+            using var connection = Open(settings.Identity);
+            using var transaction = connection.BeginTransaction();
+            using var command = Command(connection, """
                 INSERT INTO users (full_name,login,password_hash,password_salt,password_iterations)
                 VALUES (@name,@login,@hash,@salt,@iterations)
                 """, ("@name", fullName), ("@login", login), ("@hash", digest.Hash),
                 ("@salt", digest.Salt), ("@iterations", digest.Iterations));
+            command.Transaction = transaction;
+            command.ExecuteNonQuery();
+            WriteAudit(connection, transaction, login, "Регистрация", "Учётная запись",
+                checked((uint)command.LastInsertedId));
+            transaction.Commit();
         }
         catch (MySqlException ex) when (ex.Number == 1062)
         {
@@ -122,16 +156,51 @@ internal sealed class Database(ConnectionSettings settings)
             """, ("@search", search.Trim()));
     }
 
+    public AdminStatistics Statistics(Session session)
+    {
+        Require(session, Security.Administrator);
+        var row = Query(settings.Administrator, """
+            SELECT COUNT(*),
+                COUNT(CASE WHEN is_active THEN 1 END),
+                COUNT(CASE WHEN NOT is_active THEN 1 END),
+                COUNT(CASE WHEN registered_at >= CURRENT_DATE()
+                    AND registered_at < CURRENT_DATE() + INTERVAL 1 DAY THEN 1 END),
+                (SELECT COUNT(*) FROM audit_log WHERE occurred_at >= CURRENT_DATE()
+                    AND occurred_at < CURRENT_DATE() + INTERVAL 1 DAY)
+            FROM users
+            """).Rows[0];
+        return new AdminStatistics(Convert.ToInt64(row[0]), Convert.ToInt64(row[1]),
+            Convert.ToInt64(row[2]), Convert.ToInt64(row[3]), Convert.ToInt64(row[4]));
+    }
+
+    public DataTable AuditLog(Session session, DateTime? start, DateTime? end, string search)
+    {
+        Require(session, Security.Administrator);
+        return Query(settings.Administrator, """
+            SELECT id, occurred_at AS 'Дата и время', actor_login AS 'Логин', action_name AS 'Действие',
+                object_name AS 'Раздел', object_id AS '№ записи', details AS 'Комментарий'
+            FROM audit_log
+            WHERE (@start IS NULL OR occurred_at >= @start)
+              AND (@end IS NULL OR occurred_at < @end)
+              AND (@search = '' OR LOCATE(@search, CONCAT_WS(' ', actor_login, action_name, object_name, details)) > 0)
+            ORDER BY occurred_at DESC, id DESC
+            """, ("@start", start?.Date), ("@end", end?.Date.AddDays(1)), ("@search", search.Trim()));
+    }
+
     public void ActivateManager(Session session, uint userId)
     {
         Require(session, Security.Administrator);
-        var result = Query(settings.Administrator, "CALL activate_manager(@id)", ("@id", userId));
-        int updated = Convert.ToInt32(result.Rows[0]["activated"]);
-        if (updated != 1)
+        using var connection = Open(settings.Administrator);
+        using var transaction = connection.BeginTransaction();
+        using var command = Command(connection, "CALL activate_manager(@id)", ("@id", userId));
+        command.Transaction = transaction;
+        if (Convert.ToInt32(command.ExecuteScalar()) != 1)
             throw new InvalidOperationException("Выберите учётную запись, которая ожидает активации.");
+        WriteAudit(connection, transaction, session.Login, "Активация менеджера", "Учётная запись", userId);
+        transaction.Commit();
     }
 
-    public DataTable List(Session session, Entity entity, string search)
+    public DataTable List(Session session, Entity entity, string search, decimal? minimumSalary = null)
     {
         Require(session, Security.Manager);
         if (entity == Entities.Candidates)
@@ -152,8 +221,12 @@ internal sealed class Database(ConnectionSettings settings)
             return matched;
         }
         // Имена таблиц и столбцов берутся из описаний форм. Поисковый текст передаётся параметром.
-        return Query(settings.Manager, $"SELECT {entity.Columns} FROM {entity.From} WHERE @search='' OR " +
-            $"LOCATE(@search, CONCAT_WS(' ',{entity.Search}))>0 ORDER BY t.id DESC", ("@search", search.Trim()));
+        string criteria = $"(@search='' OR LOCATE(@search, CONCAT_WS(' ',{entity.Search}))>0)";
+        if (entity == Entities.Vacancies && minimumSalary.HasValue)
+            return Query(settings.Manager, $"SELECT {entity.Columns} FROM {entity.From} WHERE {criteria} " +
+                "AND t.salary_from>=@salary ORDER BY t.id DESC", ("@search", search.Trim()), ("@salary", minimumSalary));
+        return Query(settings.Manager, $"SELECT {entity.Columns} FROM {entity.From} WHERE {criteria} ORDER BY t.id DESC",
+            ("@search", search.Trim()));
     }
 
     public DataRow Read(Session session, Entity entity, uint id)
@@ -214,27 +287,45 @@ internal sealed class Database(ConnectionSettings settings)
         var columns = entity.Fields.Select(f => f.Key).ToArray();
         var parameters = columns.Select(k => ("@" + k, ForStorage(entity, k, values[k]))).ToArray();
         using var connection = Open(settings.Manager);
+        using var transaction = connection.BeginTransaction();
+        uint savedId;
         if (id.HasValue)
         {
             string setters = string.Join(",", columns.Select(k => $"{k}=@{k}"));
             using var command = Command(connection, $"UPDATE {entity.Table} SET {setters} WHERE id=@id",
                 [..parameters, ("@id", id.Value)]);
+            command.Transaction = transaction;
             if (command.ExecuteNonQuery() == 0)
                 throw new InvalidOperationException("Запись уже удалена. Обновите список.");
-            return id.Value;
+            savedId = id.Value;
+        }
+        else
+        {
+            string names = string.Join(",", columns);
+            string placeholders = string.Join(",", columns.Select(k => "@" + k));
+            using var command = Command(connection, $"INSERT INTO {entity.Table} ({names}) VALUES ({placeholders})", parameters);
+            command.Transaction = transaction;
+            command.ExecuteNonQuery();
+            savedId = checked((uint)command.LastInsertedId);
         }
 
-        string names = string.Join(",", columns);
-        string placeholders = string.Join(",", columns.Select(k => "@" + k));
-        using var insert = Command(connection, $"INSERT INTO {entity.Table} ({names}) VALUES ({placeholders})", parameters);
-        insert.ExecuteNonQuery();
-        return checked((uint)insert.LastInsertedId);
+        WriteAudit(connection, transaction, session.Login, id.HasValue ? "Изменение" : "Добавление",
+            entity.Caption, savedId);
+        transaction.Commit();
+        return savedId;
     }
 
     public void Delete(Session session, Entity entity, uint id)
     {
         Require(session, Security.Manager);
-        Execute(settings.Manager, $"DELETE FROM {entity.Table} WHERE id=@id", ("@id", id));
+        using var connection = Open(settings.Manager);
+        using var transaction = connection.BeginTransaction();
+        using var command = Command(connection, $"DELETE FROM {entity.Table} WHERE id=@id", ("@id", id));
+        command.Transaction = transaction;
+        if (command.ExecuteNonQuery() != 1)
+            throw new InvalidOperationException("Запись уже удалена. Обновите список.");
+        WriteAudit(connection, transaction, session.Login, "Удаление", entity.Caption, id);
+        transaction.Commit();
     }
 
     private object? ForStorage(Entity entity, string key, object? value)

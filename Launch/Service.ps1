@@ -1,12 +1,13 @@
 ﻿param(
     [ValidateSet('Prepare','Start','Stop','ShowTables')]
     [string]$Action = 'Start',
-    [string]$State = (Join-Path $env:LOCALAPPDATA 'Career24-UP04-Case6'),
+    [string]$State = (Join-Path $env:LOCALAPPDATA 'Career24-UP04-Office'),
     [int]$Port = 33435,
     [string]$App,
     [string]$LegacyDump,
     [string]$RecoveryDump,
-    [string]$RecoveryKeyFile
+    [string]$RecoveryKeyFile,
+    [switch]$DemoNovember
 )
 
 $ErrorActionPreference = 'Stop'
@@ -209,7 +210,7 @@ log-error="$logPath"
         if (!$ready) { throw "MySQL не запустилась. Журнал: $logPath" }
         if (Test-Path -LiteralPath $bootstrap) { Remove-Item -LiteralPath $bootstrap }
     }
-    if (!$App) { $App=Join-Path $root 'App\Career24.exe' }
+    if (!$App) { $App=Join-Path $root 'bin\Career24.exe' }
     if (!(Test-Path -LiteralPath $App)) { throw "Файл приложения не найден: $App" }
     $App=(Resolve-Path -LiteralPath $App).ProviderPath
     $marker=Join-Path $State 'case5-v1.ready'
@@ -261,6 +262,15 @@ SET DEFAULT ROLE 'c5_r_backup' TO 'c5_backup'@'127.0.0.1';
         [void](Run-Client $rootSettings $grants)
         [void](Run-Client $backupSettings 'SELECT COUNT(*) FROM career24_up04.users;')
         New-Item -ItemType File -Path $marker -Force | Out-Null
+    }
+    $auditMarker = Join-Path $State 'case2-audit-v1.ready'
+    if (!(Test-Path -LiteralPath $auditMarker)) {
+        Write-Host 'Подготавливаю журнал действий.'
+        [void](Run-Client $rootSettings ([IO.File]::ReadAllText((Join-Path $root 'Database\05_audit.sql'),$utf8)))
+        New-Item -ItemType File -Path $auditMarker -Force | Out-Null
+    }
+    if ($DemoNovember -and !$LegacyDump -and !$RecoveryDump) {
+        [void](Run-Client $rootSettings ([IO.File]::ReadAllText((Join-Path $root 'Database\06_demo_november.sql'),$utf8)))
     }
     $connectionData = [ordered]@{
         server='127.0.0.1'; port=$Port; database='career24_up04'
